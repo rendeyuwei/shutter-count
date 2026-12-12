@@ -18,8 +18,10 @@
     "format:check": "prettier --check --no-error-on-unmatched-pattern \"src/**/*.ts\" \"shared/**/*.ts\" \"web/**/*.ts\" \"test/**/*.ts\" \"scripts/**/*.ts\" \"bin/**/*.ts\" \"tools/**/*.ts\" vite.config.ts tsconfig*.json .prettierrc.json docs/MODERNIZATION*.md",
     "smoke": "node dist/scripts/smoke.js",
     "build:trusted": "tsx tools/build-trusted.ts",
-    "test:browser": "node --test dist/test/browser/*.test.js",
-    "test:production": "node dist/tools/verify-production.js"
+    "test:browser": "npm run build:mini && node --test dist/test/browser/*.test.js",
+    "test:production": "node dist/tools/verify-production.js",
+    "build:mini": "tsx tools/build-mini.ts",
+    "test:mini": "npm run build:mini && tsx --test test/mini.test.ts test/browser/mini.test.ts"
   },
   "dependencies": {
     "@fastify/multipart": "^9.0.0",

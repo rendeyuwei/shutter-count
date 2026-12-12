@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>快门次数 · 本地查询</title>
+    <link rel="stylesheet" href="./style.css" />
+    <script defer src="./app.js"></script>
+  </head>
+  <body>
+    <main>
+      <p class="eyebrow">ShutterCount · 离线版</p>
+      <h1>快门次数查询</h1>
+      <p>免费查询，照片仅在本机读取，不上传。</p>
+      <p>
+        仅支持部分 Nikon 相机直出的 JPEG（最大 25 MiB）。暂不支持其他品牌、RAW
+        和 HEIC。
+      </p>
+      <label>
+        选择 JPEG 原图
+        <input
+          id="photo"
+          type="file"
+          accept=".jpg,.jpeg,image/jpeg"
+          aria-describedby="help"
+        />
+      </label>
+      <p id="help">
+        请选择从存储卡复制的原图。相册可能压缩照片，聊天转存或编辑也可能移除
+        EXIF，导致无法读取快门次数。
+      </p>
+      <output id="result" role="status" aria-live="polite"
+        >请选择一张照片。每次查完都可以直接再选。</output
+      >
+      <button id="reward" type="button" hidden>自愿赞赏作者</button>
+      <p id="reward-status" role="status"></p>
+      <p class="footnote">未读到不等于零，也不代表文件或相机有故障。</p>
+    </main>
+  </body>
+</html>

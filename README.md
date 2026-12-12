@@ -9,6 +9,14 @@ Upload a camera-original JPG/JPEG to read its shutter count from EXIF and manufa
 - Photos are written to a temporary directory during parsing. The application attempts to remove that directory before sending the response; it does not archive photos or store them in a database.
 - Failed results include copyable diagnostics so operators can find the corresponding server log without asking for the photo.
 
+## Offline Xiaohongshu mini tool
+
+The separate Chinese entry point in `web/mini/` reads camera-original JPEGs up to 25 MiB locally. It only recognizes Nikon type-3 MakerNote tag `0x00a7`. RAW, HEIC and other brands are unsupported. A missing count is unknown, never inferred as zero. No photo upload, network API, analytics or WASM is required.
+
+After `npm ci`, run `npm run build:mini` with the system `zip` utility installed. It writes three static files to `dist/mini-tool/` and packages them at the root of `dist/shutter-mini-tool.zip`. The regular build clears `dist/`. Both `npm run test:mini` (focused) and `npm run test:browser` (after a regular build) rebuild this package and require Chrome.
+
+Before release, check the actual picker, EXIF/MakerNote retention and offline results on Android 10+ and iOS 18.4+ in the host app. Rewards are disabled in `web/mini/app.ts`. Only enable them after platform approval and verify the client version threshold (9.53.3), bridge availability and cancellation on devices. A successful return gives no payment information. Queries stay free. The owner must use the rewrite passphrase and matching Skill from the current upload page to validate the final package before uploading.
+
 ## Stack and layout
 
 | Component | Purpose |
