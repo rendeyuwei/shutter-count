@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 
 test(
@@ -14,7 +15,7 @@ test(
       const source = await readFile(path.join(root, name), "utf8");
       assert.doesNotMatch(
         source,
-        /https?:|wss?:|\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|WebAssembly)\b|@import|url\(/i
+        /https?:|wss?:|\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|Worker|SharedWorker|ServiceWorker|WebAssembly|wasm)\b|@import|url\(/i
       );
     }
     const server = createServer(async (req, res) => {
@@ -112,10 +113,11 @@ test(
     await page.waitForFunction(() =>
       document.querySelector("#result")!.textContent!.includes("不支持 RAW")
     );
+    const jpeg = await readFile("test/fixtures/NikonD70.jpg");
     await input.setInputFiles({
       name: "stripped.jpg",
       mimeType: "image/jpeg",
-      buffer: Buffer.from([255, 216, 255, 218, 0, 2]),
+      buffer: Buffer.concat([jpeg.subarray(0, 20), jpeg.subarray(2724)]),
     });
     await page.waitForFunction(() =>
       document.querySelector("#result")!.textContent!.includes("没有找到 EXIF")
@@ -152,6 +154,69 @@ test(
         () => document.documentElement.scrollWidth <= innerWidth
       ),
       true
+    );
+  }
+);
+
+test(
+  "offline cold start hides unavailable, ambiguous and truncated Nikon counts",
+  { timeout: 60000 },
+  async (t) => {
+    const browser = await chromium.launch(
+      process.env.CHROME_PATH
+        ? { executablePath: process.env.CHROME_PATH }
+        : { channel: "chrome" }
+    );
+    t.after(() => browser.close());
+    const context = await browser.newContext({ offline: true });
+    const requests: string[] = [];
+    context.on("request", (req) => requests.push(req.url()));
+    const page = await context.newPage();
+    page.on("websocket", (socket) => requests.push(socket.url()));
+    const root = pathToFileURL("dist/mini-tool/index.html");
+    await page.goto(root.href);
+    assert.equal(await page.evaluate(() => navigator.onLine), false);
+    const input = page.locator("#photo");
+    const result = page.locator("#result");
+    async function check(buffer: Buffer, expected: RegExp) {
+      await input.setInputFiles({
+        name: "test.jpg",
+        mimeType: "image/jpeg",
+        buffer,
+      });
+      await page.waitForFunction(
+        () =>
+          !document
+            .querySelector("#result")!
+            .textContent!.includes("正在本机读取")
+      );
+      const text = await result.innerText();
+      assert.match(text, expected);
+      assert.doesNotMatch(text, /快门计数\s*\d+\s*次/);
+    }
+    const jpeg = await readFile("test/fixtures/NikonD70.jpg");
+    const unavailable = Buffer.from(jpeg);
+    unavailable.writeUInt32BE(0xfffff7ff, 0x580);
+    await check(unavailable, /未读取到/);
+    // Before APP1, inside APP1, just after APP1, mid-scan and missing EOI.
+    for (const end of [20, 2723, 2724, 3300, jpeg.length - 2]) {
+      await check(jpeg.subarray(0, end), /文件不完整/);
+    }
+    for (const [offset, hex] of [
+      [0x584, "00a700040000000100000099"],
+      [0x174, "ffffffff"],
+    ] as const) {
+      const damaged = Buffer.from(jpeg);
+      damaged.write(hex, offset, "hex");
+      await check(damaged, /文件不完整/);
+    }
+    await input.setInputFiles("test/fixtures/NikonD70.jpg");
+    await result.filter({ hasText: "计数 526 次" }).waitFor();
+    assert.deepEqual(
+      requests.sort(),
+      ["app.js", "index.html", "style.css"].map(
+        (name) => new URL(name, root).href
+      )
     );
   }
 );

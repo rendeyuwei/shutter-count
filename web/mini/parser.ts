@@ -6,25 +6,81 @@ export interface LocalResult {
   count?: number;
 }
 
+// Classic TIFF field types 1–13 (BYTE through IFD), indexed by type ID.
+const TIFF_WIDTH = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4];
+const SHUTTER_COUNT = 0x00a7;
+// ExifTool Nikon.pm maps this exact ShutterCount value to n/a.
+const NIKON_UNAVAILABLE = 0xfffff7ff;
+
+// Find the next segment without decoding pixels. FF00 represents a data byte,
+// and restart markers (possibly preceded by fill bytes) stay inside the scan.
+function scanEnd(bytes: Uint8Array, start: number): number {
+  let offset = start;
+  let hasData = false;
+  while (offset < bytes.length) {
+    const prefix = bytes.indexOf(0xff, offset);
+    if (prefix < 0) break;
+    if (prefix > offset) hasData = true;
+    offset = prefix + 1;
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++]!;
+    if (marker === 0) hasData = true;
+    else if (marker < 0xd0 || marker > 0xd7) {
+      if (!hasData) throw new Error();
+      return prefix;
+    }
+  }
+  throw new Error();
+}
+
 export function parseLocal(buffer: ArrayBuffer): LocalResult {
   const bytes = new Uint8Array(buffer);
   if (bytes[0] !== 255 || bytes[1] !== 216) return { status: "unsupported" };
   try {
     const view = new DataView(buffer);
     let offset = 2;
+    let result: LocalResult | undefined;
+    let frameComponents = 0;
+    let scanned = false;
     while (offset + 2 <= bytes.length) {
       if (bytes[offset++] !== 255) throw new Error();
       while (bytes[offset] === 255) offset++;
-      const marker = bytes[offset++];
-      if (marker === 218 || marker === 217) return { status: "no_exif" };
+      const marker = bytes[offset++]!;
+      if (marker === 0xd9) {
+        if (!scanned) throw new Error();
+        return result ?? { status: "no_exif" };
+      }
+      if (marker === 0 || (marker >= 0xd0 && marker <= 0xd8)) throw new Error();
       const length = view.getUint16(offset);
       if (length < 2 || offset + length > bytes.length) throw new Error();
+      // Check frame/scan headers and require EOI even when APP1 is intact.
       if (
-        marker === 225 &&
+        marker >= 0xc0 &&
+        marker <= 0xcf &&
+        ![0xc4, 0xc8, 0xcc].includes(marker)
+      ) {
+        if (frameComponents || length < 11) throw new Error();
+        frameComponents = bytes[offset + 7]!;
+        if (length !== 8 + 3 * frameComponents || !view.getUint16(offset + 5))
+          throw new Error();
+      } else if (marker === 0xda) {
+        const components = bytes[offset + 2]!;
+        if (
+          !components ||
+          components > frameComponents ||
+          length !== 6 + 2 * components
+        )
+          throw new Error();
+        offset = scanEnd(bytes, offset + length);
+        scanned = true;
+        continue;
+      } else if (
+        !result &&
+        marker === 0xe1 &&
         length >= 8 &&
         ascii(offset + 2, 6) === "Exif\0\0"
       ) {
-        return tiff(offset + 8, offset + length);
+        result = tiff(offset + 8, offset + length);
       }
       offset += length;
     }
@@ -54,7 +110,7 @@ export function parseLocal(buffer: ArrayBuffer): LocalResult {
           return view.getUint32(p, little);
         };
         if (u16(start + 2) !== 42) throw new Error();
-        function entries(relative: number) {
+        function entries(relative: number, uniqueTag?: number) {
           if (relative < 8) throw new Error();
           const p = start + relative;
           const count = u16(p);
@@ -69,10 +125,21 @@ export function parseLocal(buffer: ArrayBuffer): LocalResult {
             const type = u16(e + 2);
             const n = u32(e + 4);
             const value = u32(e + 8);
-            const width = type === 3 ? 2 : type === 4 ? 4 : 1;
-            const at = n * width <= 4 ? e + 8 : start + value;
-            check(at, n * width);
-            tags.set(u16(e), { type, count: n, at, value });
+            const width = TIFF_WIDTH[type];
+            if (!width) continue; // Unknown types have no reliable storage size.
+            const size = n * width;
+            const at = size <= 4 ? e + 8 : start + value;
+            check(at, size);
+            const tag = u16(e);
+            const previous = tag === uniqueTag && tags.get(tag);
+            if (
+              previous &&
+              (previous.type !== type ||
+                previous.count !== n ||
+                previous.value !== value)
+            )
+              throw new Error();
+            tags.set(tag, { type, count: n, at, value });
           }
           return tags;
         }
@@ -98,8 +165,16 @@ export function parseLocal(buffer: ArrayBuffer): LocalResult {
       if (ascii(maker.at, 6) !== "Nikon\0" || bytes[maker.at + 6] !== 2)
         return missing;
       const nikon = directory(maker.at + 10, maker.at + maker.count);
-      const count = nikon.entries(nikon.first).get(0xa7);
-      if (!count || count.type !== 4 || count.count !== 1) return missing;
+      const count = nikon
+        .entries(nikon.first, SHUTTER_COUNT)
+        .get(SHUTTER_COUNT);
+      if (
+        !count ||
+        count.type !== 4 ||
+        count.count !== 1 ||
+        count.value === NIKON_UNAVAILABLE
+      )
+        return missing;
       return { status: "ok", model, count: count.value };
     }
   } catch {

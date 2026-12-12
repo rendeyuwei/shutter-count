@@ -36,11 +36,103 @@ test("unsupported camera counts are not invented", async () => {
   }
 });
 
-test("missing EXIF, RAW magic, truncation, and corrupt offsets degrade without throwing", async () => {
-  assert.equal(
-    parseLocal(arrayBuffer(new Uint8Array([255, 216, 255, 218, 0, 2]))).status,
-    "no_exif"
-  );
+test("Nikon n/a is missing while zero and other counts remain valid", async () => {
+  const jpeg = await fixture("NikonD70.jpg");
+  assert.equal(jpeg.readUInt32BE(0x580), 526);
+  jpeg.writeUInt32BE(0xfffff7ff, 0x580);
+  const missing = parseLocal(arrayBuffer(jpeg));
+  assert.equal(missing.status, "no_count");
+  assert.equal(missing.count, undefined);
+  for (const count of [0, 526, 0xfffff800]) {
+    jpeg.writeUInt32BE(count, 0x580);
+    const parsed = parseLocal(arrayBuffer(jpeg));
+    assert.equal(parsed.status, "ok");
+    assert.equal(parsed.count, count);
+  }
+});
+
+test("conflicting Nikon counts are rejected in either order", async () => {
+  const jpeg = await fixture("NikonD70.jpg");
+  jpeg.copy(jpeg, 0x584, 0x578, 0x584);
+  assert.equal(parseLocal(arrayBuffer(jpeg)).count, 526);
+  for (const [a, b] of [
+    [526, 153],
+    [153, 526],
+  ] as const) {
+    jpeg.writeUInt32BE(a, 0x580);
+    jpeg.writeUInt32BE(b, 0x58c);
+    const parsed = parseLocal(arrayBuffer(jpeg));
+    assert.equal(parsed.status, "corrupt");
+    assert.equal(parsed.count, undefined);
+  }
+});
+
+test("RATIONAL and SRATIONAL references must fit inside EXIF", async () => {
+  for (const [offset, type] of [
+    [0x174, 5],
+    [0x1d4, 10],
+  ] as const) {
+    const jpeg = await fixture("NikonD70.jpg");
+    assert.equal(jpeg.readUInt16BE(offset - 6), type);
+    for (const value of [0xffffffff, 2724 - 30 - 7]) {
+      jpeg.writeUInt32BE(value, offset);
+      assert.equal(parseLocal(arrayBuffer(jpeg)).status, "corrupt");
+    }
+  }
+});
+
+test("every truncated Nikon fixture fails before returning a count", async () => {
+  for (const name of ["NikonD70.jpg", "NikonD2Hs.jpg"]) {
+    const jpeg = await fixture(name);
+    for (let end = 0; end < jpeg.length; end++) {
+      const parsed = parseLocal(arrayBuffer(jpeg.subarray(0, end)));
+      assert.equal(
+        parsed.status,
+        end < 2 ? "unsupported" : "corrupt",
+        name + " prefix " + end
+      );
+      assert.equal(parsed.count, undefined);
+    }
+  }
+});
+
+test("JPEG requires a frame and nonempty scans, tolerating fill, stuffing and restart markers", async () => {
+  const jpeg = await fixture("NikonD70.jpg");
+  const app = jpeg.subarray(0, 2724);
+  const frame = jpeg.subarray(2862, 2881);
+  const scan = jpeg.subarray(3019, 3033);
+  const data = Buffer.from([0x11, 0xff, 0, 0xd9, 0xff, 0xff, 0xd0, 0x22]);
+  const eoi = Buffer.from([0xff, 0xd9]);
+  for (const parts of [
+    [],
+    [frame],
+    [scan, data],
+    [frame, scan],
+    [frame, scan, data, scan],
+  ]) {
+    const parsed = parseLocal(arrayBuffer(Buffer.concat([app, ...parts, eoi])));
+    assert.equal(parsed.status, "corrupt");
+  }
+  const multi = Buffer.concat([
+    app,
+    Buffer.from([255]),
+    frame,
+    scan,
+    data,
+    scan,
+    data,
+    eoi,
+  ]);
+  assert.equal(parseLocal(arrayBuffer(multi)).count, 526);
+});
+
+test("missing EXIF, RAW magic and corrupt IFD offsets have distinct results", async () => {
+  const original = await fixture("NikonD70.jpg");
+  const stripped = Buffer.concat([
+    original.subarray(0, 20),
+    original.subarray(2724),
+  ]);
+  assert.equal(parseLocal(arrayBuffer(stripped)).status, "no_exif");
   for (const magic of [
     [73, 73, 42, 0],
     [77, 77, 0, 42],
@@ -51,11 +143,6 @@ test("missing EXIF, RAW magic, truncation, and corrupt offsets degrade without t
       "unsupported"
     );
   }
-  const original = await fixture("NikonD70.jpg");
-  for (let end = 0; end < original.length; end += 17)
-    assert.doesNotThrow(() =>
-      parseLocal(arrayBuffer(original.subarray(0, end)))
-    );
   const corrupt = Uint8Array.from(original);
   const exif = original.indexOf("Exif\0\0");
   assert.ok(exif >= 0);
